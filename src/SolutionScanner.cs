@@ -294,53 +294,20 @@ public sealed class SolutionScanner
     /// <returns>A list of <see cref="SecretFinding"/> objects representing detected secrets.</returns>
     private List<SecretFinding> ProcessFile(string filePath, out int lineCount)
     {
+        var lines = new List<string>();
         var findings = new List<SecretFinding>();
-        lineCount = 0;
 
-        try
+        // IOException and UnauthorizedAccessException propagate to the caller (Scan), which skips the file.
+        using var reader = new StreamReader(filePath);
+        string? line;
+        while ((line = reader.ReadLine()) != null)
         {
-            using var reader = new StreamReader(filePath);
-            string? line;
-            int currentLineNumber = 0;
-            while ((line = reader.ReadLine()) != null)
-            {
-                currentLineNumber++;
-                lineCount++;
-
-                var tempLines = new[] { line };
-
-                // Apply each rule
-                foreach (var rule in _rules)
-                {
-                    var ruleFindings = rule.Match(line, tempLines);
-                    foreach (var finding in ruleFindings)
-                    {
-                        finding.LineNumber += currentLineNumber - 1;
-                        finding.FilePath = filePath;
-                        findings.Add(finding);
-                    }
-                }
-
-                // Apply entropy detection
-                var entropyFindings = EntropyDetector.Scan(filePath, tempLines, _entropySettings);
-                foreach (var finding in entropyFindings)
-                {
-                    finding.LineNumber += currentLineNumber - 1;
-                    findings.Add(finding);
-                }
-            }
-        }
-        catch (IOException)
-        {
-            // Rethrow to be handled by the caller (Scan/ScanAsync) which increments processingErrors
-            throw;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            throw;
+            lines.Add(line);
+            findings.AddRange(ScanLine(filePath, line, lines.Count));
         }
 
-        return findings;
+        lineCount = lines.Count;
+        return FilterIgnoredFindings(findings, lines);
     }
 
     /// <summary>
@@ -391,53 +358,62 @@ public sealed class SolutionScanner
     /// </returns>
     private async Task<(List<SecretFinding> Findings, int LineCount)> ProcessFileAsync(string filePath)
     {
+        var lines = new List<string>();
         var findings = new List<SecretFinding>();
-        int lineCount = 0;
 
-        try
+        // IOException and UnauthorizedAccessException propagate to the caller (ScanAsync), which skips the file.
+        using var reader = new StreamReader(filePath);
+        string? line;
+        while ((line = await reader.ReadLineAsync()) != null)
         {
-            using var reader = new StreamReader(filePath);
-            string? line;
-            int currentLineNumber = 0;
-            while ((line = await reader.ReadLineAsync()) != null)
+            lines.Add(line);
+            findings.AddRange(ScanLine(filePath, line, lines.Count));
+        }
+
+        return (FilterIgnoredFindings(findings, lines), lines.Count);
+    }
+
+    /// <summary>
+    /// Runs every rule and the entropy detector against one line of a file.
+    /// </summary>
+    /// <param name="filePath">The path to associate with the findings.</param>
+    /// <param name="line">The line content, without its line terminator.</param>
+    /// <param name="lineNumber">The 1-based number of <paramref name="line"/> in the file.</param>
+    /// <returns>The findings for this line; empty when nothing matches.</returns>
+    private List<SecretFinding> ScanLine(string filePath, string line, int lineNumber)
+    {
+        var findings = new List<SecretFinding>();
+        var singleLine = new[] { line };
+
+        foreach (var rule in _rules)
+        {
+            foreach (var finding in rule.Match(line, singleLine))
             {
-                currentLineNumber++;
-                lineCount++;
-
-                var tempLines = new[] { line };
-
-                // Apply each rule
-                foreach (var rule in _rules)
-                {
-                    var ruleFindings = rule.Match(line, tempLines);
-                    foreach (var finding in ruleFindings)
-                    {
-                        finding.LineNumber += currentLineNumber - 1;
-                        finding.FilePath = filePath;
-                        findings.Add(finding);
-                    }
-                }
-
-                // Apply entropy detection
-                var entropyFindings = EntropyDetector.Scan(filePath, tempLines, _entropySettings);
-                foreach (var finding in entropyFindings)
-                {
-                    finding.LineNumber += currentLineNumber - 1;
-                    findings.Add(finding);
-                }
+                finding.LineNumber += lineNumber - 1;
+                finding.FilePath = filePath;
+                findings.Add(finding);
             }
         }
-        catch (IOException _)
+
+        foreach (var finding in EntropyDetector.Scan(filePath, singleLine, _entropySettings))
         {
-            // Rethrow to be handled by the caller (ScanAsync) which increments processingErrors
-            throw;
-        }
-        catch (UnauthorizedAccessException _)
-        {
-            throw;
+            finding.LineNumber += lineNumber - 1;
+            findings.Add(finding);
         }
 
-        return (findings, lineCount);
+        return findings;
+    }
+
+    /// <summary>
+    /// Removes findings suppressed by a <c>secrets-scan:ignore</c> comment on the flagged line or the line above.
+    /// </summary>
+    /// <param name="findings">The findings produced for one file.</param>
+    /// <param name="fileLines">Every line of that file, already read by the caller.</param>
+    /// <returns>The findings that are not suppressed.</returns>
+    private static List<SecretFinding> FilterIgnoredFindings(List<SecretFinding> findings, List<string> fileLines)
+    {
+        var lineArray = fileLines.ToArray();
+        return IgnoreCommentParser.Filter(findings, _ => lineArray).ToList();
     }
 
     /// <summary>
