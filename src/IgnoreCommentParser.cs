@@ -13,7 +13,7 @@ public static class IgnoreCommentParser
     /// <returns>True if the line should be ignored; otherwise false</returns>
     public static bool IsLineIgnored(string lineContent)
     {
-        ArgumentException.ThrowIfNullOrEmpty(lineContent);
+        ArgumentNullException.ThrowIfNull(lineContent);
 
         if (string.IsNullOrWhiteSpace(lineContent))
         {
@@ -129,7 +129,12 @@ public static class IgnoreCommentParser
                     filtered.Add(finding);
                 }
             }
-            catch
+            catch (IOException)
+            {
+                // If file reading fails, include the finding
+                filtered.Add(finding);
+            }
+            catch (UnauthorizedAccessException)
             {
                 // If file reading fails, include the finding
                 filtered.Add(finding);
@@ -146,7 +151,7 @@ public static class IgnoreCommentParser
     /// <returns>True if the line should be ignored; otherwise false</returns>
     public static bool IsJsonLineIgnored(string lineContent)
     {
-        ArgumentException.ThrowIfNullOrEmpty(lineContent);
+        ArgumentNullException.ThrowIfNull(lineContent);
 
         if (string.IsNullOrWhiteSpace(lineContent))
         {
@@ -177,7 +182,7 @@ public static class IgnoreCommentParser
     /// <returns>True if the line should be ignored; otherwise false</returns>
     public static bool IsYamlLineIgnored(string lineContent)
     {
-        ArgumentException.ThrowIfNullOrEmpty(lineContent);
+        ArgumentNullException.ThrowIfNull(lineContent);
 
         if (string.IsNullOrWhiteSpace(lineContent))
         {
@@ -222,7 +227,7 @@ public static class IgnoreCommentParser
                 var lines = fileReader(finding.FilePath);
                 if (lines != null && lines.Length >= finding.LineNumber)
                 {
-                    if (finding.Rule == ruleId && !IsLineIgnored(lines, finding.LineNumber))
+                    if (finding.Rule != ruleId || !IsLineIgnored(lines, finding.LineNumber))
                     {
                         filtered.Add(finding);
                     }
@@ -233,7 +238,12 @@ public static class IgnoreCommentParser
                     filtered.Add(finding);
                 }
             }
-            catch
+            catch (IOException)
+            {
+                // If file reading fails, include the finding
+                filtered.Add(finding);
+            }
+            catch (UnauthorizedAccessException)
             {
                 // If file reading fails, include the finding
                 filtered.Add(finding);
