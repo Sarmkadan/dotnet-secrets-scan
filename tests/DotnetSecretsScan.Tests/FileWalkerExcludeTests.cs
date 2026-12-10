@@ -53,4 +53,32 @@ public class FileWalkerExcludeTests : System.IDisposable
 
         Assert.Equal(new[] { "keep.cs", "lib.cs" }, files);
     }
+
+    [Fact]
+    public void EnumerateFiles_DotEnvVariants_AreYielded()
+    {
+        _temp.WriteFile(".env.local");
+        _temp.WriteFile(".env.production");
+        _temp.WriteFile(".env.development");
+        _temp.WriteFile("foo.envrc");
+
+        var walker = new FileWalker();
+
+        var files = walker.EnumerateFiles(_temp.Path).Select(Path.GetFileName).OrderBy(f => f, System.StringComparer.Ordinal).ToList();
+
+        Assert.Equal(new[] { ".env.development", ".env.local", ".env.production" }, files);
+    }
+
+    [Fact]
+    public void EnumerateFiles_NestedFilesUnderDefaultExcludedDirectory_AreNotYielded()
+    {
+        _temp.WriteFile("node_modules/a/b/key.json");
+        _temp.WriteFile("src/app.json");
+
+        var walker = new FileWalker();
+
+        var files = walker.EnumerateFiles(_temp.Path).Select(Path.GetFileName).ToList();
+
+        Assert.Equal(new[] { "app.json" }, files);
+    }
 }

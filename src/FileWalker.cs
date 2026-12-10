@@ -24,18 +24,6 @@ public sealed class FileWalker
         "node_modules"
     };
 
-    private static readonly HashSet<string> BinaryExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".dll",
-        ".exe",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".zip",
-        ".pdf"
-    };
-
     /// <summary>
     /// Default maximum file size, in bytes, that will be processed when no explicit cap is supplied.
     /// </summary>
@@ -160,6 +148,14 @@ public sealed class FileWalker
         return false;
     }
 
+    private bool IsExcludedDirectory(DirectoryInfo root, DirectoryInfo directory)
+    {
+        var relativePath = Path.GetRelativePath(root.FullName, directory.FullName).Replace('\\', '/');
+        return _excludedDirectories.Contains(directory.Name)
+            || MatchesExcludePattern(directory.Name)
+            || MatchesExcludePattern(relativePath);
+    }
+
     private IEnumerable<string> EnumerateFilesInternal(DirectoryInfo root, DirectoryInfo directory, SearchOption searchOption, CancellationToken cancellationToken)
     {
         // Log entering this directory at Debug level
@@ -196,41 +192,20 @@ public sealed class FileWalker
                 continue;
             }
 
-            // Measure from the scan root, not the current subdirectory, so exclusions apply at every depth.
-            var relativePath = Path.GetRelativePath(root.FullName, file.FullName);
-            var pathSegments = relativePath.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
-
-            if (pathSegments.Length == 0)
-            {
-                continue;
-            }
-
-            var isExcluded = false;
-            var currentPath = string.Empty;
-
-            for (var segmentIndex = 0; segmentIndex < pathSegments.Length; segmentIndex++)
-            {
-                var segment = pathSegments[segmentIndex];
-                currentPath = string.IsNullOrEmpty(currentPath) ? segment : $"{currentPath}/{segment}";
-
-                var isDirectorySegment = segmentIndex < pathSegments.Length - 1;
-                if ((isDirectorySegment && _excludedDirectories.Contains(segment))
-                    || MatchesExcludePattern(segment)
-                    || MatchesExcludePattern(currentPath))
-                {
-                    isExcluded = true;
-                    break;
-                }
-            }
-
-            if (isExcluded)
+            // Directory exclusions are applied while recursing, so only file-level globs are checked here.
+            // The path is measured from the scan root so that patterns match at every depth.
+            var relativePath = Path.GetRelativePath(root.FullName, file.FullName).Replace('\\', '/');
+            if (MatchesExcludePattern(file.Name) || MatchesExcludePattern(relativePath))
             {
                 _logger.LogDebug("Skipping file due to exclusion: {Path}", file.FullName);
                 continue;
             }
 
+            // Dotenv files are matched by name because their extension is the variant suffix (".local", ".production").
             var extension = file.Extension.ToLowerInvariant();
-            if (extension is not (".cs" or ".json" or ".config" or ".xml" or ".yml" or ".yaml" or ".env") || BinaryExtensions.Contains(extension))
+            var isDotEnvFile = file.Name.Equals(".env", StringComparison.OrdinalIgnoreCase)
+                || file.Name.StartsWith(".env.", StringComparison.OrdinalIgnoreCase);
+            if (!isDotEnvFile && extension is not (".cs" or ".json" or ".config" or ".xml" or ".yml" or ".yaml" or ".env"))
             {
                 _logger.LogDebug("Skipping file due to extension: {Path}", file.FullName);
                 continue;
@@ -267,6 +242,13 @@ public sealed class FileWalker
 
             foreach (var subDir in subDirectories)
             {
+                // Prune excluded directories here so their contents are never enumerated.
+                if (IsExcludedDirectory(root, subDir))
+                {
+                    _logger.LogDebug("Skipping directory due to exclusion: {Path}", subDir.FullName);
+                    continue;
+                }
+
                 foreach (var file in EnumerateFilesInternal(root, subDir, searchOption, cancellationToken))
                 {
                     yield return file;
