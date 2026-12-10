@@ -423,51 +423,23 @@ public sealed class BaselineFile
     }
 
     /// <summary>
-    /// Migrates old-format baseline entries to new format.
-    /// Old format included line numbers in fingerprint; new format uses content-based fingerprinting.
-    /// This method updates old entries to the new format.
+    /// Removes entries that have become duplicates under the current content-based fingerprint
+    /// (file path relative to the working directory, rule and secret; line number is not part of it).
+    /// The first entry of each duplicate group is kept, in its original order.
     /// </summary>
-    /// <returns>The number of entries that were migrated.</returns>
+    /// <returns>The number of duplicate entries removed; 0 when the baseline had no duplicates.</returns>
     public int MigrateFromLegacyFormat()
     {
-        // Legacy fingerprints included line number, so we need to recompute them
-        var migratedCount = 0;
-        var newFindings = new List<SecretFinding>();
-        var newFingerprints = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var finding in _findings)
-        {
-            var oldFingerprint = $"{finding.FilePath}|{finding.LineNumber}|{finding.Rule}|{finding.Secret}";
-            using var sha256 = System.Security.Cryptography.SHA256.Create();
-            var oldBytes = System.Text.Encoding.UTF8.GetBytes(oldFingerprint);
-            var oldHashBytes = sha256.ComputeHash(oldBytes);
-            var oldFingerprintHash = BitConverter.ToString(oldHashBytes).Replace("-", "", StringComparison.Ordinal).ToLowerInvariant();
-
-            // Check if this was already migrated (has new-style fingerprint)
-            var newFingerprint = finding.ComputeFingerprint();
-            if (newFingerprints.Contains(newFingerprint))
-            {
-                // Duplicate after migration, skip it
-                migratedCount++;
-                continue;
-            }
-
-            // Add to new collections
-            newFingerprints.Add(newFingerprint);
-            newFindings.Add(finding);
-        }
-
-        // Replace old collections with new ones
-        _fingerprints.Clear();
+        var previous = _findings.ToList();
         _findings.Clear();
+        _fingerprints.Clear();
 
-        foreach (var finding in newFindings)
+        foreach (var finding in previous)
         {
-            _fingerprints.Add(finding.ComputeFingerprint());
-            _findings.Add(finding);
+            Add(finding);
         }
 
-        return newFindings.Count;
+        return previous.Count - _findings.Count;
     }
 
     /// <summary>

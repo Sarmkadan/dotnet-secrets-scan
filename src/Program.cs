@@ -221,7 +221,10 @@ public static class Program
                     if (pruneBaseline)
                     {
                         var migratedCount = baseline.MigrateFromLegacyFormat();
-                        Console.WriteLine($"Migrated {migratedCount} baseline entries to new format.");
+                        if (migratedCount > 0)
+                        {
+                            Console.WriteLine($"Migrated {migratedCount} baseline entries to new format.");
+                        }
                     }
                 }
                 catch (Exception ex)
