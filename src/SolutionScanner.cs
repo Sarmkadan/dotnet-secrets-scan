@@ -384,10 +384,11 @@ public sealed class SolutionScanner
     {
         var findings = new List<SecretFinding>();
         var singleLine = new[] { line };
+        var singleLineStarts = new[] { 0 };
 
         foreach (var rule in _rules)
         {
-            foreach (var finding in rule.Match(line, singleLine))
+            foreach (var finding in rule.Match(line, singleLineStarts))
             {
                 finding.LineNumber += lineNumber - 1;
                 finding.FilePath = filePath;
@@ -426,10 +427,11 @@ public sealed class SolutionScanner
     private List<SecretFinding> ProcessContent(string fileContent, string[] lines, string filePath)
     {
         var findings = new List<SecretFinding>();
+        var lineStarts = ComputeLineStarts(fileContent);
 
         foreach (var rule in _rules)
         {
-            var matches = rule.Match(fileContent, lines);
+            var matches = rule.Match(fileContent, lineStarts);
             foreach (var match in matches)
             {
                 match.FilePath = filePath;
@@ -442,6 +444,37 @@ public sealed class SolutionScanner
 
         // Honor "secrets-scan:ignore" comments (on the flagged line or the line above).
         return IgnoreCommentParser.Filter(findings, _ => lines).ToList();
+    }
+
+    /// <summary>
+    /// Computes the offset of the first character of every line in the content, using the same
+    /// terminators as stdin splitting: <c>\r\n</c>, a lone <c>\r</c>, or a lone <c>\n</c>.
+    /// </summary>
+    /// <param name="content">The raw content to index.</param>
+    /// <returns>
+    /// Ascending character offsets into <paramref name="content"/>, one per line; the first entry is always 0.
+    /// </returns>
+    private static int[] ComputeLineStarts(string content)
+    {
+        var starts = new List<int> { 0 };
+        for (var i = 0; i < content.Length; i++)
+        {
+            if (content[i] == '\r')
+            {
+                if (i + 1 < content.Length && content[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                starts.Add(i + 1);
+            }
+            else if (content[i] == '\n')
+            {
+                starts.Add(i + 1);
+            }
+        }
+
+        return starts.ToArray();
     }
 }
 
@@ -465,10 +498,10 @@ file static class SecretRuleExtensions
     /// </summary>
     /// <param name="rule">The secret rule containing the pattern to match.</param>
     /// <param name="fileContent">The content of the file to scan.</param>
-    /// <param name="lines">The lines of the file for line number calculation.</param>
+    /// <param name="lineStarts">Offsets at which each line of <paramref name="fileContent"/> starts, ascending, first entry 0.</param>
     /// <returns>An enumerable of <see cref="SecretFinding"/> objects for each match found.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="rule"/> is null.</exception>
-    public static IEnumerable<SecretFinding> Match(this SecretRule rule, string fileContent, string[] lines)
+    public static IEnumerable<SecretFinding> Match(this SecretRule rule, string fileContent, int[] lineStarts)
     {
         if (rule == null)
         {
@@ -503,19 +536,7 @@ file static class SecretRuleExtensions
         {
             if (match.Success && match.Index >= 0)
             {
-                // Find the line number
-                var lineNumber = 1;
-                var pos = 0;
-                for (int i = 0; i < lines.Length && pos <= match.Index; i++)
-                {
-                    if (pos + lines[i].Length >= match.Index)
-                    {
-                        lineNumber = i + 1;
-                        break;
-                    }
-                    pos += lines[i].Length + 1; // +1 for newline
-                }
-
+                var lineNumber = LineNumberAt(lineStarts, match.Index);
                 var secret = match.Value.Trim();
                 if (!string.IsNullOrEmpty(secret))
                 {
@@ -530,6 +551,19 @@ file static class SecretRuleExtensions
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Maps a character offset to the 1-based line that contains it.
+    /// </summary>
+    /// <param name="lineStarts">Ascending line start offsets, first entry 0.</param>
+    /// <param name="index">A character offset into the content the offsets were computed from.</param>
+    /// <returns>The 1-based line number; a newline character belongs to the line it terminates.</returns>
+    private static int LineNumberAt(int[] lineStarts, int index)
+    {
+        var found = Array.BinarySearch(lineStarts, index);
+        // Exact hit: index is a line start. Otherwise ~found is the insertion point, i.e. the line after the one containing index.
+        return found >= 0 ? found + 1 : ~found;
     }
 
     /// <summary>
