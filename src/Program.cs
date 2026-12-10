@@ -276,7 +276,7 @@ public static class Program
             var findings = scanResult.Findings;
             if (baseline != null)
             {
-                findings = baseline.FilterNew(findings).ToList();
+                findings = baseline.FilterNew(findings, ResolveBaselineScanRoot(path)).ToList();
             }
 
             // Create result with filtered findings
@@ -416,6 +416,22 @@ public static class Program
             Console.Error.WriteLine($"Error: {ex.Message}");
             return ExitCodes.ScanError;
         }
+    }
+
+    /// <summary>
+    /// Resolves the directory that baseline fingerprints are made relative to: the scan path itself when it is a
+    /// directory, or the containing directory when it is a file. Returns <see langword="null"/> for stdin ("-"),
+    /// which has no directory.
+    /// </summary>
+    private static string? ResolveBaselineScanRoot(string path)
+    {
+        if (path == "-")
+        {
+            return null;
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        return Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath);
     }
 
     private static void Log(bool verbose, string message)

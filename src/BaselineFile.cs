@@ -66,10 +66,27 @@ public sealed class SecretFinding : IEquatable<SecretFinding>
             throw new ArgumentNullException(nameof(finding));
         }
 
+        return HashFingerprint(GetRelativePath(finding.FilePath, Directory.GetCurrentDirectory()), finding);
+    }
+
+    /// <summary>
+    /// Computes a fingerprint for the finding with its file path made relative to <paramref name="scanRoot"/>.
+    /// Unlike the parameterless overload, the result does not depend on the current working directory,
+    /// so the same file yields the same fingerprint when the tool is run from different directories.
+    /// </summary>
+    /// <param name="scanRoot">The directory the scan was rooted at. A path inside it is made relative to it;
+    /// a path outside it keeps its own (full) form. <see langword="null"/> falls back to the current working directory.</param>
+    /// <returns>A SHA256 hash string.</returns>
+    public string ComputeFingerprint(string? scanRoot)
+    {
+        var root = scanRoot ?? Directory.GetCurrentDirectory();
+        return HashFingerprint(GetRelativePath(FilePath, root), this);
+    }
+
+    private static string HashFingerprint(string relativePath, SecretFinding finding)
+    {
         // Create a consistent string representation for fingerprinting
-        // Use relative path for better portability across different systems
-        var relativePath = GetRelativePath(finding.FilePath).Replace('\\', '/');
-        var fingerprintString = $"{relativePath}|{finding.Rule}|{finding.Secret}";
+        var fingerprintString = $"{relativePath.Replace('\\', '/')}|{finding.Rule}|{finding.Secret}";
 
         using var sha256 = System.Security.Cryptography.SHA256.Create();
         var bytes = System.Text.Encoding.UTF8.GetBytes(fingerprintString);
@@ -79,12 +96,13 @@ public sealed class SecretFinding : IEquatable<SecretFinding>
     }
 
     /// <summary>
-    /// Gets the relative path from the current working directory to the specified file path.
-    /// This makes fingerprints more portable across different systems.
+    /// Gets the path of <paramref name="filePath"/> relative to <paramref name="root"/>.
+    /// Only paths strictly inside the root are made relative; a sibling such as <c>/repo-other</c> for root <c>/repo</c> is not.
     /// </summary>
     /// <param name="filePath">The absolute or relative file path.</param>
-    /// <returns>The relative path, or the original path if it cannot be made relative.</returns>
-    private static string GetRelativePath(string filePath)
+    /// <param name="root">The directory to make the path relative to.</param>
+    /// <returns>The relative path, or the original path if it is not inside <paramref name="root"/> or cannot be resolved.</returns>
+    private static string GetRelativePath(string filePath, string root)
     {
         if (string.IsNullOrEmpty(filePath))
         {
@@ -94,11 +112,17 @@ public sealed class SecretFinding : IEquatable<SecretFinding>
         try
         {
             var fullPath = Path.GetFullPath(filePath);
-            var currentDir = Directory.GetCurrentDirectory();
+            var fullRoot = Path.GetFullPath(root);
+            var rootPrefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? fullRoot
+                : fullRoot + Path.DirectorySeparatorChar;
 
-            if (fullPath.StartsWith(currentDir, StringComparison.OrdinalIgnoreCase))
+            // Paths are case-sensitive on Linux and macOS; only Windows file systems ignore case.
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+            if (fullPath.StartsWith(rootPrefix, comparison))
             {
-                return Path.GetRelativePath(currentDir, fullPath);
+                return Path.GetRelativePath(fullRoot, fullPath);
             }
 
             return filePath;
@@ -272,9 +296,29 @@ public sealed class BaselineFile
     /// <exception cref="ArgumentNullException"><paramref name="findings"/> is <see langword="null"/>.</exception>
     public IReadOnlyList<SecretFinding> FilterNew(IEnumerable<SecretFinding> findings)
     {
+        return FilterNew(findings, scanRoot: null);
+    }
+
+    /// <summary>
+    /// Filters a collection of findings, returning only those not in the baseline.
+    /// Fingerprints are computed relative to <paramref name="scanRoot"/>, so the comparison does not depend on the working directory.
+    /// </summary>
+    /// <param name="findings">Findings to filter.</param>
+    /// <param name="scanRoot">The directory the scan was rooted at; see <see cref="SecretFinding.ComputeFingerprint(string?)"/>.
+    /// <see langword="null"/> falls back to the current working directory.</param>
+    /// <returns>Findings that are new (not in baseline).</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="findings"/> is <see langword="null"/>.</exception>
+    public IReadOnlyList<SecretFinding> FilterNew(IEnumerable<SecretFinding> findings, string? scanRoot)
+    {
         if (findings is null)
         {
             throw new ArgumentNullException(nameof(findings));
+        }
+
+        var baselineFingerprints = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in _findings)
+        {
+            baselineFingerprints.Add(entry.ComputeFingerprint(scanRoot));
         }
 
         var result = new List<SecretFinding>();
@@ -285,7 +329,7 @@ public sealed class BaselineFile
                 continue;
             }
 
-            if (!Contains(finding))
+            if (!baselineFingerprints.Contains(finding.ComputeFingerprint(scanRoot)))
             {
                 result.Add(finding);
             }
