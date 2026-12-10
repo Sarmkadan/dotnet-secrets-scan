@@ -150,7 +150,8 @@ public static class Program
                 parseResult.GetValueForOption(verboseOption),
                 parseResult.GetValueForOption(baselineOption),
                 parseResult.GetValueForOption(pruneBaselineOption),
-                parseResult.GetValueForOption(verifyOption));
+                parseResult.GetValueForOption(verifyOption),
+                context.GetCancellationToken());
         });
 
         return rootCommand;
@@ -162,7 +163,8 @@ public static class Program
         bool verbose,
         string? baselinePath,
         bool pruneBaseline,
-        bool verify)
+        bool verify,
+        CancellationToken cancellationToken)
     {
         var totalStopwatch = Stopwatch.StartNew();
 
@@ -262,7 +264,7 @@ public static class Program
             var scanStopwatch = Stopwatch.StartNew();
             try
             {
-                scanResult = scanner.Scan(path);
+                scanResult = await scanner.ScanAsync(path, cancellationToken);
                 scanStopwatch.Stop();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
@@ -304,7 +306,7 @@ public static class Program
             // Optionally verify findings against their issuing provider (live, opt-in, best-effort).
             if (verify)
             {
-                await VerifyFindingsAsync(result.Findings);
+                await VerifyFindingsAsync(result.Findings, cancellationToken);
             }
 
             // Determine exit code based on findings
@@ -412,6 +414,12 @@ public static class Program
             Log(verbose, $"event=scan_complete duration={totalStopwatch.Elapsed.TotalMilliseconds:F3}ms exitCode={exitCode}");
             return exitCode;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            totalStopwatch.Stop();
+            Console.Error.WriteLine("Scan cancelled.");
+            return ExitCodes.ScanError;
+        }
         catch (Exception ex)
         {
             totalStopwatch.Stop();
@@ -452,8 +460,10 @@ public static class Program
     /// finding to "Unknown" rather than aborting the scan.
     /// </summary>
     /// <param name="findings">The findings to verify in place.</param>
+    /// <param name="cancellationToken">Token that stops verification before the next finding is checked.</param>
     /// <exception cref="ArgumentNullException"><paramref name="findings"/> is <see langword="null"/>.</exception>
-    private static async Task VerifyFindingsAsync(IReadOnlyList<SecretFinding> findings)
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    private static async Task VerifyFindingsAsync(IReadOnlyList<SecretFinding> findings, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(findings);
 
@@ -461,12 +471,14 @@ public static class Program
 
         foreach (var finding in findings)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (SecretVerifier.ResolveProvider(finding.Rule) is null)
             {
                 continue;
             }
 
-            var status = await verifier.VerifyAsync(finding);
+            var status = await verifier.VerifyAsync(finding, cancellationToken);
             finding.Verified = status.ToString();
         }
     }

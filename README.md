@@ -77,7 +77,7 @@ The exit code is what fails the build:
 |-----------|---------|
 | `0` | Scan completed, no findings |
 | `1` | Findings detected |
-| `2` | Scan error (path does not exist, baseline cannot be loaded, file or output write failed) |
+| `2` | Scan error (path does not exist, baseline cannot be loaded, file or output write failed), or scan cancelled with Ctrl+C (`Scan cancelled.` on stderr; no report is written) |
 
 `-f sarif` without `-o` prints the console report instead of SARIF, so always pass `--output`.
 
