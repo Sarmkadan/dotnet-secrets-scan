@@ -139,6 +139,13 @@ public static class Program
             IsRequired = false
         };
 
+        var failOnUnreadableOption = new Option<bool>(
+            new[] { "--fail-on-unreadable" },
+            "Exit with code 2 when any candidate file could not be read (locked or no read permission), even if no secrets were found")
+        {
+            IsRequired = false
+        };
+
         var enableRuleOption = new Option<string[]>(
             new[] { "--enable-rule" },
             "Rule id to enable (e.g. SS001). When any rule is enabled, only enabled rules run. Repeat to add more ids")
@@ -168,6 +175,7 @@ public static class Program
         rootCommand.AddOption(configOption);
         rootCommand.AddOption(enableRuleOption);
         rootCommand.AddOption(disableRuleOption);
+        rootCommand.AddOption(failOnUnreadableOption);
 
         rootCommand.SetHandler(async context =>
         {
@@ -189,6 +197,7 @@ public static class Program
                 parseResult.GetValueForOption(configOption),
                 parseResult.GetValueForOption(enableRuleOption) ?? Array.Empty<string>(),
                 parseResult.GetValueForOption(disableRuleOption) ?? Array.Empty<string>(),
+                parseResult.GetValueForOption(failOnUnreadableOption),
                 context.GetCancellationToken());
         });
 
@@ -205,6 +214,7 @@ public static class Program
         string? configPath,
         string[] enableRuleIds,
         string[] disableRuleIds,
+        bool failOnUnreadable,
         CancellationToken cancellationToken)
     {
         var totalStopwatch = Stopwatch.StartNew();
@@ -335,6 +345,8 @@ public static class Program
                 Findings = findings,
                 TotalFilesScanned = scanResult.TotalFilesScanned,
                 TotalLinesScanned = scanResult.TotalLinesScanned,
+                FilesFailed = scanResult.FilesFailed,
+                FilesSkipped = scanResult.FilesSkipped,
                 ScanTimestamp = scanResult.ScanTimestamp
             };
 
@@ -356,6 +368,10 @@ public static class Program
 
             // Determine exit code based on findings
             var exitCode = result.TotalFindings > 0 ? ExitCodes.Findings : ExitCodes.Success;
+            if (failOnUnreadable && result.FilesFailed > 0)
+            {
+                exitCode = ExitCodes.ScanError;
+            }
 
             // If prune-baseline is requested, update the baseline file
             if (pruneBaseline && baseline != null && !string.IsNullOrWhiteSpace(baselinePath))

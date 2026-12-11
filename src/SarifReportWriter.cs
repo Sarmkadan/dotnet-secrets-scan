@@ -56,7 +56,7 @@ public sealed class SarifReportWriter : IReportWriter
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(output);
 
-        output.Write(ToSarif(result.Findings));
+        output.Write(ToSarif(result));
     }
 
     /// <summary>
@@ -65,7 +65,9 @@ public sealed class SarifReportWriter : IReportWriter
     /// <param name="findings">The secret findings to convert.</param>
     /// <returns>SARIF 2.1.0 JSON representation of the findings.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="findings"/> is null.</exception>
-    public static string ToSarif(IEnumerable<SecretFinding> findings)
+    public static string ToSarif(IEnumerable<SecretFinding> findings) => BuildSarif(findings, invocations: null);
+
+    private static string BuildSarif(IEnumerable<SecretFinding> findings, object? invocations)
     {
         ArgumentNullException.ThrowIfNull(findings);
 
@@ -116,7 +118,8 @@ public sealed class SarifReportWriter : IReportWriter
                             }
                         })
                         .ToArray(),
-                    columnKind = "utf16CodeUnits"
+                    columnKind = "utf16CodeUnits",
+                    invocations
                 }
             }
         };
@@ -134,7 +137,48 @@ public sealed class SarifReportWriter : IReportWriter
     {
         ArgumentNullException.ThrowIfNull(result);
 
-        return ToSarif(result.Findings);
+        return BuildSarif(result.Findings, BuildInvocations(result));
+    }
+
+    /// <summary>
+    /// Describes files that were not scanned as SARIF tool execution notifications.
+    /// </summary>
+    /// <param name="result">The scan result whose skipped and unreadable file counts are reported.</param>
+    /// <returns>A single-element invocations array, or <c>null</c> when no file was skipped or unreadable.</returns>
+    private static object? BuildInvocations(ScanResult result)
+    {
+        var notifications = new List<object>();
+        if (result.FilesFailed > 0)
+        {
+            notifications.Add(new
+            {
+                level = "error",
+                message = new { text = $"{result.FilesFailed} file(s) could not be read and were not scanned." }
+            });
+        }
+
+        if (result.FilesSkipped > 0)
+        {
+            notifications.Add(new
+            {
+                level = "note",
+                message = new { text = $"{result.FilesSkipped} file(s) were skipped (larger than 1 MB or binary)." }
+            });
+        }
+
+        if (notifications.Count == 0)
+        {
+            return null;
+        }
+
+        return new[]
+        {
+            new
+            {
+                executionSuccessful = result.FilesFailed == 0,
+                toolExecutionNotifications = notifications.ToArray()
+            }
+        };
     }
 
     private static string MapSeverityToSarifLevel(string severity)

@@ -27,6 +27,19 @@ public sealed class ScanResult
     public long TotalLinesScanned { get; set; }
 
     /// <summary>
+    /// Gets the number of candidate files that could not be read and were therefore not scanned
+    /// (for example locked files or files without read permission). A value above 0 means the
+    /// scan result is incomplete.
+    /// </summary>
+    public int FilesFailed { get; init; }
+
+    /// <summary>
+    /// Gets the number of candidate files intentionally not scanned: files larger than 1 MB and
+    /// files detected as binary content.
+    /// </summary>
+    public int FilesSkipped { get; init; }
+
+    /// <summary>
     /// Gets or sets the timestamp when the scan was performed.
     /// </summary>
     public DateTimeOffset ScanTimestamp { get; set; } = DateTimeOffset.UtcNow;

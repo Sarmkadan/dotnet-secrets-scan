@@ -102,11 +102,15 @@ public sealed class SolutionScanner
         var filesScanned = 0;
         long linesScanned = 0;
         var processingErrors = 0;
+        var filesSkipped = 0;
+        var filesUnreadable = 0;
 
         try
         {
             var fileWalker = new FileWalker(logger: null, excludeGlobs: _excludeGlobs);
             var files = fileWalker.EnumerateFiles(rootPath, cancellationToken).ToList();
+            filesSkipped = (int)(fileWalker.SkippedFileCount + fileWalker.SkippedBinaryFileCount);
+            filesUnreadable = (int)fileWalker.UnreadableFileCount;
 
             var parallelOptions = new ParallelOptions
             {
@@ -166,6 +170,8 @@ public sealed class SolutionScanner
             Findings = findingsList,
             TotalFilesScanned = filesScanned,
             TotalLinesScanned = linesScanned,
+            FilesFailed = filesUnreadable + processingErrors,
+            FilesSkipped = filesSkipped,
             ScanTimestamp = DateTimeOffset.UtcNow
         };
 
@@ -214,6 +220,8 @@ public sealed class SolutionScanner
         var filesScanned = 0;
         long linesScanned = 0;
         var processingErrors = 0;
+        var filesSkipped = 0;
+        var filesUnreadable = 0;
 
         try
         {
@@ -221,6 +229,8 @@ public sealed class SolutionScanner
 
             var fileWalker = new FileWalker(logger: null, excludeGlobs: _excludeGlobs);
             var files = fileWalker.EnumerateFiles(rootPath, cancellationToken).ToList();
+            filesSkipped = (int)(fileWalker.SkippedFileCount + fileWalker.SkippedBinaryFileCount);
+            filesUnreadable = (int)fileWalker.UnreadableFileCount;
 
             var parallelOptions = new ParallelOptions
             {
@@ -280,6 +290,8 @@ public sealed class SolutionScanner
             Findings = findingsList,
             TotalFilesScanned = filesScanned,
             TotalLinesScanned = linesScanned,
+            FilesFailed = filesUnreadable + processingErrors,
+            FilesSkipped = filesSkipped,
             ScanTimestamp = DateTimeOffset.UtcNow
         };
 

@@ -115,6 +115,8 @@ The exit code is what fails the build:
 
 `-f sarif` without `-o` prints the console report instead of SARIF, so always pass `--output`.
 
+A clean exit (`0`) does not mean every file was read. Files larger than 1 MB and binary files are skipped, and files that are locked or have no read permission cannot be scanned. The summary line reports these as `(N skipped, M unreadable)` when they occur, and the JSON and SARIF reports carry the same counts (`filesSkipped` / `filesFailed`; SARIF lists them under `invocations[0].toolExecutionNotifications`). Add `--fail-on-unreadable` to exit with code `2` when any file could not be read, even if no secrets were found. The report is still written before the exit code is returned.
+
 > **Warning:** SARIF output contains the raw secret value (`properties.secretValue`). Uploading it to code scanning makes the secret visible to anyone who can read that repository's alerts. Use this only for private repositories, and rotate any credential that the scan finds.
 
 ### GitHub Actions

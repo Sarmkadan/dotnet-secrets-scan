@@ -40,7 +40,14 @@ public sealed class ConsoleReportWriter : IReportWriter
 
         var useColor = ReferenceEquals(output, Console.Out);
 
-        output.WriteLine($"Scan completed: {result.TotalFilesScanned} files, {result.TotalLinesScanned} lines, {result.TotalFindings} findings");
+        var fileIssues = string.Join(", ", new[]
+        {
+            result.FilesSkipped > 0 ? $"{result.FilesSkipped} skipped" : null,
+            result.FilesFailed > 0 ? $"{result.FilesFailed} unreadable" : null
+        }.Where(part => part is not null));
+        var fileIssuesSuffix = fileIssues.Length > 0 ? $" ({fileIssues})" : string.Empty;
+
+        output.WriteLine($"Scan completed: {result.TotalFilesScanned} files{fileIssuesSuffix}, {result.TotalLinesScanned} lines, {result.TotalFindings} findings");
         output.WriteLine($"Timestamp: {result.ScanTimestamp:yyyy-MM-dd HH:mm:ss zzz}");
         output.WriteLine();
 

@@ -47,6 +47,12 @@ public sealed class FileWalker
     public long SkippedBinaryFileCount { get; private set; }
 
     /// <summary>
+    /// Gets the number of candidate files that could not be opened for reading (locked, or without read permission)
+    /// and were therefore not yielded.
+    /// </summary>
+    public long UnreadableFileCount { get; private set; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="FileWalker"/> class.
     /// </summary>
     /// <param name="logger">Optional logger for structured logging. Defaults to NullLogger.</param>
@@ -99,6 +105,7 @@ public sealed class FileWalker
         // Reset counters for fresh instance
         SkippedFileCount = 0;
         SkippedBinaryFileCount = 0;
+        UnreadableFileCount = 0;
     }
 
     /// <summary>
@@ -126,6 +133,7 @@ public sealed class FileWalker
         // Reset counters for each new enumeration run
         SkippedFileCount = 0;
         SkippedBinaryFileCount = 0;
+        UnreadableFileCount = 0;
         _totalFilesScanned = 0;
         _totalBytesScanned = 0;
 
@@ -211,7 +219,20 @@ public sealed class FileWalker
                 continue;
             }
 
-            if (IsLikelyBinary(file.FullName))
+            bool isBinary;
+            try
+            {
+                isBinary = SniffForNulByte(file.FullName);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Unreadable files are failures, not binary skips, so the scan result can report them.
+                UnreadableFileCount++;
+                _logger.LogWarning(ex, "Unreadable file, not scanned: {Path}", file.FullName);
+                continue;
+            }
+
+            if (isBinary)
             {
                 SkippedBinaryFileCount++;
                 _logger.LogWarning("Skipping file due to binary content: {Path}", file.FullName);
@@ -282,24 +303,36 @@ public sealed class FileWalker
 
         try
         {
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            Span<byte> buffer = stackalloc byte[BinarySniffLength];
-            var bytesRead = stream.Read(buffer);
-
-            for (var i = 0; i < bytesRead; i++)
-            {
-                if (buffer[i] == 0)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return SniffForNulByte(filePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Treat unreadable files as binary so they are safely skipped rather than crashing the scan.
             return true;
         }
+    }
+
+    /// <summary>
+    /// Reads the first <see cref="BinarySniffLength"/> bytes of a file and reports whether they contain a NUL byte.
+    /// </summary>
+    /// <param name="filePath">The path to the file to inspect.</param>
+    /// <returns><c>true</c> if a NUL byte is present in the sniffed prefix; otherwise, <c>false</c>.</returns>
+    /// <exception cref="IOException">Thrown when the file cannot be opened or read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Thrown when the file cannot be accessed for reading.</exception>
+    private static bool SniffForNulByte(string filePath)
+    {
+        using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        Span<byte> buffer = stackalloc byte[BinarySniffLength];
+        var bytesRead = stream.Read(buffer);
+
+        for (var i = 0; i < bytesRead; i++)
+        {
+            if (buffer[i] == 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
