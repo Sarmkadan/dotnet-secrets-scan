@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -153,6 +154,26 @@ public class SecretVerifierTests : IDisposable
     }
 
     [Fact]
+    public async Task CircuitBreaker_ConcurrentFailures_OpenCircuitAtThreshold()
+    {
+        var handler = new StubHandler(_ => Status(HttpStatusCode.InternalServerError));
+        var verifier = Create(handler);
+
+        // Distinct tokens so no call is short-circuited before it reaches the provider.
+        var verifications = Enumerable.Range(0, SecretVerifier.CircuitBreakerThreshold)
+            .Select(i => verifier.VerifyAsync(Finding("SS006", $"{GitHubToken}{i}")));
+
+        var statuses = await Task.WhenAll(verifications);
+
+        Assert.All(statuses, status => Assert.Equal(VerificationStatus.Unknown, status));
+        Assert.True(verifier.IsCircuitOpen("github"));
+
+        var callsBefore = handler.CallCount;
+        Assert.Equal(VerificationStatus.Unknown, await verifier.VerifyAsync(Finding("SS006", GitHubToken)));
+        Assert.Equal(callsBefore, handler.CallCount);
+    }
+
+    [Fact]
     public async Task CircuitBreaker_ConclusiveUnauthorized_DoesNotTripBreaker()
     {
         var handler = new StubHandler(_ => Status(HttpStatusCode.Unauthorized));
@@ -227,19 +248,20 @@ public class SecretVerifierTests : IDisposable
     private sealed class StubHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;
+        private int _callCount;
 
         public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond)
         {
             _respond = respond;
         }
 
-        public int CallCount { get; private set; }
+        public int CallCount => Volatile.Read(ref _callCount);
 
         public HttpRequestMessage? LastRequest { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            CallCount++;
+            Interlocked.Increment(ref _callCount);
             LastRequest = request;
             return Task.FromResult(_respond(request));
         }

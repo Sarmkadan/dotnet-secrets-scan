@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.CommandLine;
 using System.Diagnostics;
 using System.IO;
@@ -108,6 +109,14 @@ public static class Program
             IsRequired = false
         };
 
+        var verifyConcurrencyOption = new Option<int>(
+            new[] { "--verify-concurrency" },
+            getDefaultValue: () => ScanOptionsValidator.DefaultVerifyConcurrency,
+            $"Maximum number of distinct credentials verified in parallel with --verify, between {ScanOptionsValidator.MinVerifyConcurrency} and {ScanOptionsValidator.MaxVerifyConcurrency}. Default: {ScanOptionsValidator.DefaultVerifyConcurrency}")
+        {
+            IsRequired = false
+        };
+
         var entropyThresholdOption = new Option<double>(
             new[] { "--entropy-threshold" },
             getDefaultValue: () => EntropyDetectionSettings.Default.Threshold,
@@ -169,6 +178,7 @@ public static class Program
         rootCommand.AddOption(baselineOption);
         rootCommand.AddOption(pruneBaselineOption);
         rootCommand.AddOption(verifyOption);
+        rootCommand.AddOption(verifyConcurrencyOption);
         rootCommand.AddOption(entropyThresholdOption);
         rootCommand.AddOption(minTokenLengthOption);
         rootCommand.AddOption(excludeOption);
@@ -185,7 +195,8 @@ public static class Program
                 OutputPath: parseResult.GetValueForOption(outputOption),
                 EntropyThreshold: parseResult.GetValueForOption(entropyThresholdOption),
                 MinTokenLength: parseResult.GetValueForOption(minTokenLengthOption),
-                ExcludeGlobs: parseResult.GetValueForOption(excludeOption) ?? Array.Empty<string>());
+                ExcludeGlobs: parseResult.GetValueForOption(excludeOption) ?? Array.Empty<string>(),
+                VerifyConcurrency: parseResult.GetValueForOption(verifyConcurrencyOption));
 
             context.ExitCode = await RunScan(
                 options,
@@ -363,7 +374,8 @@ public static class Program
             // Optionally verify findings against their issuing provider (live, opt-in, best-effort).
             if (verify)
             {
-                await VerifyFindingsAsync(result.Findings, cancellationToken);
+                using var verifier = new SecretVerifier();
+                await VerifyFindingsAsync(result.Findings, verifier, scanOptions.VerifyConcurrency, cancellationToken);
             }
 
             // Determine exit code based on findings
@@ -583,26 +595,53 @@ public static class Program
     /// finding to "Unknown" rather than aborting the scan.
     /// </summary>
     /// <param name="findings">The findings to verify in place.</param>
-    /// <param name="cancellationToken">Token that stops verification before the next finding is checked.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="findings"/> is <see langword="null"/>.</exception>
+    /// <param name="verifier">The verifier used for every distinct credential.</param>
+    /// <param name="concurrency">Maximum number of distinct credentials verified in parallel, between 1 and 16.</param>
+    /// <param name="cancellationToken">Token that stops verification before the next credential is checked.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="findings"/> or <paramref name="verifier"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="concurrency"/> is less than 1.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    private static async Task VerifyFindingsAsync(IReadOnlyList<SecretFinding> findings, CancellationToken cancellationToken)
+    /// <remarks>
+    /// Findings are keyed by (provider, secret), so a credential that appears in several files or under
+    /// several rules is sent to the provider once and every matching finding receives the same status.
+    /// </remarks>
+    internal static async Task VerifyFindingsAsync(
+        IReadOnlyList<SecretFinding> findings,
+        SecretVerifier verifier,
+        int concurrency,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(findings);
+        ArgumentNullException.ThrowIfNull(verifier);
+        ArgumentOutOfRangeException.ThrowIfLessThan(concurrency, 1);
 
-        using var verifier = new SecretVerifier();
+        // One representative finding per distinct (provider, secret). Its verdict applies to all of them.
+        var representatives = new Dictionary<(string Provider, string Secret), SecretFinding>();
+        foreach (var finding in findings)
+        {
+            var provider = SecretVerifier.ResolveProvider(finding.Rule);
+            if (provider is not null)
+            {
+                representatives.TryAdd((provider, finding.Secret), finding);
+            }
+        }
+
+        var statuses = new ConcurrentDictionary<(string Provider, string Secret), VerificationStatus>();
+        await Parallel.ForEachAsync(
+            representatives,
+            new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = cancellationToken },
+            async (entry, token) =>
+            {
+                statuses[entry.Key] = await verifier.VerifyAsync(entry.Value, token);
+            });
 
         foreach (var finding in findings)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (SecretVerifier.ResolveProvider(finding.Rule) is null)
+            var provider = SecretVerifier.ResolveProvider(finding.Rule);
+            if (provider is not null)
             {
-                continue;
+                finding.Verified = statuses[(provider, finding.Secret)].ToString();
             }
-
-            var status = await verifier.VerifyAsync(finding, cancellationToken);
-            finding.Verified = status.ToString();
         }
     }
 }

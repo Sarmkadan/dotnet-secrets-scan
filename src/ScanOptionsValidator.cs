@@ -29,6 +29,21 @@ public static class ScanOptionsValidator
     /// </summary>
     public const int MinTokenLengthFloor = 8;
 
+    /// <summary>
+    /// Lowest accepted number of credentials verified in parallel.
+    /// </summary>
+    public const int MinVerifyConcurrency = 1;
+
+    /// <summary>
+    /// Highest accepted number of credentials verified in parallel, to bound load on provider APIs.
+    /// </summary>
+    public const int MaxVerifyConcurrency = 16;
+
+    /// <summary>
+    /// Number of credentials verified in parallel when <c>--verify-concurrency</c> is not given.
+    /// </summary>
+    public const int DefaultVerifyConcurrency = 4;
+
     private const string StdinRoot = "-";
     private const string WriteProbePrefix = ".dss-write-probe-";
 
@@ -60,6 +75,12 @@ public static class ScanOptionsValidator
         {
             errors.Add(
                 $"--min-token-length must be at least {MinTokenLengthFloor}, got {options.MinTokenLength.ToString(CultureInfo.InvariantCulture)}.");
+        }
+
+        if (options.VerifyConcurrency < MinVerifyConcurrency || options.VerifyConcurrency > MaxVerifyConcurrency)
+        {
+            errors.Add(
+                $"--verify-concurrency must be between {MinVerifyConcurrency} and {MaxVerifyConcurrency}, got {options.VerifyConcurrency.ToString(CultureInfo.InvariantCulture)}.");
         }
 
         ValidateRoot(options.Root, errors);

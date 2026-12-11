@@ -70,6 +70,28 @@ public class ScanOptionsValidatorTests : IDisposable
         Assert.Contains("--min-token-length must be at least 8", error);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(16)]
+    public void Validate_VerifyConcurrencyInsideRange_IsAccepted(int verifyConcurrency)
+    {
+        var errors = ScanOptionsValidator.Validate(ValidOptions() with { VerifyConcurrency = verifyConcurrency });
+
+        Assert.Empty(errors);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(17)]
+    [InlineData(-1)]
+    public void Validate_VerifyConcurrencyOutsideRange_ReportsVerifyConcurrency(int verifyConcurrency)
+    {
+        var errors = ScanOptionsValidator.Validate(ValidOptions() with { VerifyConcurrency = verifyConcurrency });
+
+        var error = Assert.Single(errors);
+        Assert.Contains("--verify-concurrency must be between 1 and 16", error);
+    }
+
     [Fact]
     public void Validate_RootDirectoryMissing_ReportsRoot()
     {
