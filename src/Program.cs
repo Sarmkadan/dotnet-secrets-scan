@@ -4,6 +4,8 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using DotnetSecretsScan.Verification;
 using Microsoft.Extensions.Logging;
@@ -16,6 +18,13 @@ namespace DotnetSecretsScan;
 /// </summary>
 public static class Program
 {
+    private static readonly JsonSerializerOptions RuleConfigurationJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        // A misspelled key (e.g. "disabledRules") would otherwise be ignored and the rule would keep running.
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
     /// <summary>
     /// Main entry point for the application.
     /// </summary>
@@ -123,6 +132,29 @@ public static class Program
             AllowMultipleArgumentsPerToken = true
         };
 
+        var configOption = new Option<string>(
+            new[] { "--config" },
+            "Path to a JSON file with custom rules and enabled/disabled rule ids")
+        {
+            IsRequired = false
+        };
+
+        var enableRuleOption = new Option<string[]>(
+            new[] { "--enable-rule" },
+            "Rule id to enable (e.g. SS001). When any rule is enabled, only enabled rules run. Repeat to add more ids")
+        {
+            IsRequired = false,
+            AllowMultipleArgumentsPerToken = true
+        };
+
+        var disableRuleOption = new Option<string[]>(
+            new[] { "--disable-rule" },
+            "Rule id to disable (e.g. SS009). Repeat to add more ids")
+        {
+            IsRequired = false,
+            AllowMultipleArgumentsPerToken = true
+        };
+
         rootCommand.AddArgument(pathArgument);
         rootCommand.AddOption(outputOption);
         rootCommand.AddOption(formatOption);
@@ -133,6 +165,9 @@ public static class Program
         rootCommand.AddOption(entropyThresholdOption);
         rootCommand.AddOption(minTokenLengthOption);
         rootCommand.AddOption(excludeOption);
+        rootCommand.AddOption(configOption);
+        rootCommand.AddOption(enableRuleOption);
+        rootCommand.AddOption(disableRuleOption);
 
         rootCommand.SetHandler(async context =>
         {
@@ -151,6 +186,9 @@ public static class Program
                 parseResult.GetValueForOption(baselineOption),
                 parseResult.GetValueForOption(pruneBaselineOption),
                 parseResult.GetValueForOption(verifyOption),
+                parseResult.GetValueForOption(configOption),
+                parseResult.GetValueForOption(enableRuleOption) ?? Array.Empty<string>(),
+                parseResult.GetValueForOption(disableRuleOption) ?? Array.Empty<string>(),
                 context.GetCancellationToken());
         });
 
@@ -164,6 +202,9 @@ public static class Program
         string? baselinePath,
         bool pruneBaseline,
         bool verify,
+        string? configPath,
+        string[] enableRuleIds,
+        string[] disableRuleIds,
         CancellationToken cancellationToken)
     {
         var totalStopwatch = Stopwatch.StartNew();
@@ -183,8 +224,12 @@ public static class Program
                 return ExitCodes.ScanError;
             }
 
-            // Validate the rule set before any file is touched. With no custom configuration this checks the shipped rules.
-            var ruleConfigurationErrors = RuleConfigurationValidator.Validate(configuration: null);
+            // Load and validate the rule configuration before any scan target is touched. Every violation is reported at once.
+            var (ruleConfiguration, ruleConfigurationErrors) = await LoadRuleConfigurationAsync(
+                configPath,
+                enableRuleIds,
+                disableRuleIds,
+                cancellationToken);
             if (ruleConfigurationErrors.Count > 0)
             {
                 Console.Error.WriteLine("Error: invalid rule configuration:");
@@ -238,7 +283,7 @@ public static class Program
             }
 
             // Create scanner with built-in rules
-            var rules = BuiltInRules.All.Concat(CloudProviderRules.All).ToList();
+            var rules = EffectiveRuleSet.Build(ruleConfiguration);
             ILoggerFactory? loggerFactory = verbose ? LoggerFactory.Create(builder => builder.AddConsole().SetMinimumLevel(LogLevel.Debug)) : null;
             ILogger<SolutionScanner>? scannerLogger = loggerFactory?.CreateLogger<SolutionScanner>();
             ILogger<FileWalker>? fileWalkerLogger = loggerFactory?.CreateLogger<FileWalker>();
@@ -427,6 +472,68 @@ public static class Program
             Console.Error.WriteLine($"Error: {ex.Message}");
             return ExitCodes.ScanError;
         }
+    }
+
+    /// <summary>
+    /// Reads the optional JSON rule configuration file, merges the <c>--enable-rule</c> and <c>--disable-rule</c>
+    /// values into it, and validates the result. A missing or unparsable file is reported as a single error, and the
+    /// validator is not run on it.
+    /// </summary>
+    /// <param name="configPath">Path to the JSON file, or <see langword="null"/> when <c>--config</c> was not given.</param>
+    /// <param name="enableRuleIds">Ids from <c>--enable-rule</c>. Empty when the flag was not given.</param>
+    /// <param name="disableRuleIds">Ids from <c>--disable-rule</c>. Empty when the flag was not given.</param>
+    /// <param name="cancellationToken">Token that stops reading the configuration file.</param>
+    /// <returns>
+    /// The merged configuration and the list of violations. The list is empty when the configuration is usable.
+    /// The configuration is <see langword="null"/> only when the file could not be read or parsed.
+    /// </returns>
+    private static async Task<(RuleConfiguration? Configuration, IReadOnlyList<string> Errors)> LoadRuleConfigurationAsync(
+        string? configPath,
+        string[] enableRuleIds,
+        string[] disableRuleIds,
+        CancellationToken cancellationToken)
+    {
+        var fileConfiguration = new RuleConfiguration();
+        if (!string.IsNullOrWhiteSpace(configPath))
+        {
+            if (!File.Exists(configPath))
+            {
+                return (null, new[] { $"Rule configuration file '{configPath}' does not exist." });
+            }
+
+            try
+            {
+                var json = await File.ReadAllTextAsync(configPath, cancellationToken);
+                fileConfiguration = JsonSerializer.Deserialize<RuleConfiguration>(json, RuleConfigurationJsonOptions)
+                    ?? new RuleConfiguration();
+            }
+            catch (JsonException ex)
+            {
+                return (null, new[] { $"Rule configuration file '{configPath}' is not valid: {ex.Message}" });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return (null, new[] { $"Rule configuration file '{configPath}' cannot be read: {ex.Message}" });
+            }
+        }
+
+        var configuration = fileConfiguration with
+        {
+            EnabledRuleIds = MergeIds(fileConfiguration.EnabledRuleIds, enableRuleIds),
+            DisabledRuleIds = MergeIds(fileConfiguration.DisabledRuleIds, disableRuleIds)
+        };
+
+        return (configuration, RuleConfigurationValidator.Validate(configuration));
+    }
+
+    /// <summary>
+    /// Appends command-line ids to the ids from the configuration file. Returns <see langword="null"/> when both are empty,
+    /// so that an absent list keeps its meaning of "no filter".
+    /// </summary>
+    private static IReadOnlyList<string>? MergeIds(IReadOnlyList<string>? fromFile, IReadOnlyList<string> fromCommandLine)
+    {
+        var merged = (fromFile ?? Array.Empty<string>()).Concat(fromCommandLine).ToList();
+        return merged.Count > 0 ? merged : null;
     }
 
     /// <summary>

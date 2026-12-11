@@ -67,6 +67,40 @@ Other behavior:
 - **File size:** files larger than 1 MB are skipped.
 - **Default directory exclusions:** `bin`, `obj`, `.git` and `node_modules` are skipped at any depth under the scan root.
 
+### Custom rules
+
+Use `--config <path>` to add in-house token patterns or to turn rules off. The file is JSON; property names are case-insensitive. Example `secrets-rules.json`:
+
+```json
+{
+  "customRules": [
+    {
+      "id": "SS100",
+      "name": "Contoso service token",
+      "pattern": "contoso_[a-z0-9]{32}",
+      "description": "Contoso internal service token",
+      "severity": "High"
+    }
+  ],
+  "enabledRuleIds": [],
+  "disabledRuleIds": [ "SS009" ]
+}
+```
+
+```bash
+dotnet-secrets-scan ./src --config secrets-rules.json
+```
+
+| Key | Meaning |
+|-----|---------|
+| `customRules` | Extra rules. `id` must be unique and must not match a built-in rule (`SS001`-`SS018`, `JWT001`, or a cloud rule). `pattern` must be a valid regular expression. `severity` is `Low`, `Medium` or `High`. |
+| `enabledRuleIds` | When this list is non-empty, only the listed rules run. An empty or missing list means no filter. |
+| `disabledRuleIds` | Rules to skip. Applied after `enabledRuleIds`. |
+
+Unknown keys are rejected, so a misspelled key cannot silently leave a rule running. The `--enable-rule <id>` and `--disable-rule <id>` options are repeatable and merge into the file's lists, so they also work without `--config`. Note that `--enable-rule` acts as an allow-list: `--enable-rule SS001` alone runs only `SS001`.
+
+The configuration is validated before any file is scanned. Every problem is reported in one message (unknown or duplicate ids, invalid regex, unknown severity, a rule that is both enabled and disabled) and the tool exits with code `2`.
+
 ## CI integration
 
 The examples install the tool from source because it is not published to NuGet. In real use, pin the checkout `ref` of the tool repository to a tag or commit SHA.
